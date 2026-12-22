@@ -28,8 +28,8 @@ parts:
     plugin: dump
     source: .
     stage-packages: [python3-tk]
-    organize:
-      ferrisnap.py: bin/ferrisnap
     override-build: |
       craftctl default
+      mkdir -p "$CRAFT_PART_INSTALL/bin"
+      cp ferrisnap.py "$CRAFT_PART_INSTALL/bin/ferrisnap"
       chmod +x "$CRAFT_PART_INSTALL/bin/ferrisnap"
