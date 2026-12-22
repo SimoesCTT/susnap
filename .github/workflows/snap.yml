@@ -15,7 +15,7 @@ jobs:
       - name: Build snap
         run: |
           set -o pipefail
-          sudo snapcraft pack --destructive-mode --verbose 2>&1 | tee snapcraft.log; echo "snapcraft exit: ${PIPESTATUS[0]}" | tee -a snapcraft.log; test ${PIPESTATUS[0]} -eq 0 || { tail -c 3000 snapcraft.log | while IFS= read -r l; do echo "::error::$l"; done; exit 1; }
+          set +e; sudo snapcraft pack --destructive-mode --verbose 2>&1 | tee snapcraft.log; rc=${PIPESTATUS[0]}; echo "snapcraft exit: $rc" >> snapcraft.log; if [ $rc -ne 0 ]; then tail -c 3000 snapcraft.log | while IFS= read -r l; do echo "::error::$l"; done; exit 1; fi
           ls -lh *.snap
       - uses: actions/upload-artifact@v4
         if: always()
