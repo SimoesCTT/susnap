@@ -14,7 +14,6 @@ description: |
   route until that grant exists is the RPM / tarball from GitHub.
 grade: stable
 confinement: strict
-license: proprietary
 title: FerriSnap
 contact: amexsimoes@gmail.com
 website: https://github.com/SimoesCTT/ferrisnap
