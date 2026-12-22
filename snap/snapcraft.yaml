@@ -1,0 +1,35 @@
+name: ferrisnap
+base: core24
+version: '0.1.0'
+summary: Snap Store GUI for openSUSE - search, install, remove snaps
+description: |
+  Ubuntu ships a Snap Store GUI; openSUSE does not. FerriSnap fills the gap:
+  search the Snap Store, list installed snaps, and install, remove or refresh
+  them through snapd's REST API.
+
+  NOTE FOR STORE REVIEW: this app's whole purpose is managing other snaps, so
+  it needs the snapd-control interface (access to /run/snapd.socket).
+  snapd-control is a super-privileged interface; without a store grant the
+  confined build cannot reach snapd and is not useful. The supported install
+  route until that grant exists is the RPM / tarball from GitHub.
+grade: stable
+confinement: strict
+license: LicenseRef-Source-Available-1.0
+icon: packaging/ferrisnap.png
+
+apps:
+  ferrisnap:
+    command: bin/ferrisnap
+    plugs: [snapd-control, desktop, x11, wayland, home]
+    desktop: packaging/ferrisnap.desktop
+
+parts:
+  ferrisnap:
+    plugin: dump
+    source: .
+    stage-packages: [python3-tk]
+    organize:
+      ferrisnap.py: bin/ferrisnap
+    override-build: |
+      craftctl default
+      chmod +x "$CRAFT_PART_INSTALL/bin/ferrisnap"
