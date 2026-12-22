@@ -1,0 +1,32 @@
+name: Build snap
+on:
+  workflow_dispatch:
+  push:
+    paths: ['snap/**', '.github/workflows/snap.yml', 'ferrisnap.py']
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install snapcraft
+        run: sudo snap install snapcraft --classic
+      - name: Build snap
+        run: |
+          set -o pipefail
+          sudo snapcraft pack --destructive-mode --verbose 2>&1 | tee snapcraft.log || { tail -c 3000 snapcraft.log | while IFS= read -r l; do echo "::error::$l"; done; exit 1; }
+          ls -lh *.snap
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: snap-build
+          path: |
+            *.snap
+            snapcraft.log
+      - name: Publish .snap as release asset
+        if: success()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create v0.1.0-snap *.snap --title "FerriSnap 0.1.0 snap" --notes "ferrisnap_0.1.0_amd64.snap built by GitHub Actions for Snap Store upload." || gh release upload v0.1.0-snap *.snap --clobber
