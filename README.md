@@ -28,8 +28,8 @@ sudo systemctl enable --now snapd snapd.apparmor
 Then install SuSnap (per-user, no root):
 
 ```sh
-tar xzf susnap-0.2.0.tar.gz
-cd susnap-0.2.0
+tar xzf susnap-0.2.1.tar.gz
+cd susnap-0.2.1
 ./install.sh
 susnap
 ```
@@ -45,7 +45,7 @@ System-wide: `sudo make install` (or build the RPM from
 - Results show each snap's icon; selecting one shows a larger icon and
   screenshot thumbnails (fetched from the Snap Store, cached in
   `~/.cache/susnap/icons`).
-- Select a snap for details; **Install / Remove / Refresh** act on it,
+- Select a snap for details; **Install / Remove / Reinstall / Refresh** act on it,
   with live progress from snapd.
 - `susnap --check` diagnoses snapd/socket/CLI availability;
   `susnap search <term>` works headless.
@@ -62,7 +62,7 @@ System-wide: `sudo make install` (or build the RPM from
 ## Tests
 
 ```sh
-make test   # 15 unit tests, fake snapd socket, no snapd needed
+make test   # 21 unit tests, fake snapd socket, no snapd needed
 ```
 
 ## Licence

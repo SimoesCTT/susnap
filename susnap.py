@@ -7,9 +7,13 @@ snaps, talking to snapd's REST API over its Unix socket
 (/run/snapd.socket) with a `snap` CLI fallback.
 
 Privileged actions: snapd only lets root (or a polkit-authorised user)
-install/remove. SuSnap first tries the API; if snapd refuses for lack of
-authorisation it retries through `pkexec snap ...`, which raises the normal
-desktop password prompt. No password is ever handled by SuSnap itself.
+install/remove. SuSnap sends `X-Allow-Interaction: true` on action
+requests so snapd itself raises the polkit administrator prompt (without
+that header snapd is forbidden to prompt and simply refuses with
+"login required" — the 0.2.0 remove/reinstall bug). If snapd still
+refuses for lack of authorisation, SuSnap retries through
+`pkexec snap ...`. No password is ever handled by SuSnap itself, and a
+prompt the user cancels is never retried behind their back.
 
 Standard library only (tkinter for the GUI). Python 3.9+.
 Copyright (c) 2026 A. Simoes (SimoesCTT). Source-Available Licence 1.0.
@@ -25,7 +29,7 @@ import threading
 import urllib.request
 from urllib.parse import urlparse
 
-__version__ = "0.2.0"
+__version__ = "0.2.1"
 APP_NAME = "SuSnap"
 SNAPD_SOCKET = os.environ.get("SUSNAP_SNAPD_SOCKET", "/run/snapd.socket")
 FEATURED = ["ferrilint", "unic", "tesseract-ctt", "vega-calc"]
@@ -49,17 +53,22 @@ class SnapdClient:
     def available(self):
         return os.path.exists(self.socket_path)
 
-    def request(self, method, path, body=None):
+    def request(self, method, path, body=None, allow_interaction=False,
+                timeout=None):
         payload = b""
         headers = [f"{method} {path} HTTP/1.1", "Host: localhost",
                    "Accept: application/json", "Connection: close"]
+        if allow_interaction:
+            # Without this snapd may not show the polkit prompt and just
+            # refuses privileged actions with 401 login-required.
+            headers.append("X-Allow-Interaction: true")
         if body is not None:
             payload = json.dumps(body).encode()
             headers += ["Content-Type: application/json",
                         f"Content-Length: {len(payload)}"]
         raw = ("\r\n".join(headers) + "\r\n\r\n").encode() + payload
         sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        sock.settimeout(self.timeout)
+        sock.settimeout(self.timeout if timeout is None else timeout)
         try:
             sock.connect(self.socket_path)
             sock.sendall(raw)
@@ -102,11 +111,20 @@ class SnapdClient:
         doc = self.request("GET", f"/v2/snaps/{quote(name, safe='')}")
         return normalise_snap(doc.get("result") or {}, installed=True)
 
-    def action(self, name, action):
-        """install/remove/refresh. Returns the change id to poll."""
+    def action(self, name, action, classic=False):
+        """install/remove/refresh. Returns the change id to poll.
+
+        allow_interaction lets snapd raise the polkit administrator
+        prompt; the long timeout gives the user time to answer it
+        (the default 30s socket timeout would kill the request while
+        the prompt was still on screen).
+        """
         from urllib.parse import quote
+        body = {"action": action}
+        if classic and action == "install":
+            body["classic"] = True
         doc = self.request("POST", f"/v2/snaps/{quote(name, safe='')}",
-                           {"action": action})
+                           body, allow_interaction=True, timeout=300)
         return doc.get("change")
 
     def change(self, change_id):
@@ -275,13 +293,23 @@ class Backend:
         except SnapdError:
             return set()
 
-    def do_action(self, name, action, progress=None):
-        """install/remove/refresh, with progress(text) callbacks."""
-        if action not in ("install", "remove", "refresh"):
+    def do_action(self, name, action, progress=None, classic=False):
+        """install/remove/refresh/reinstall, progress(text) callbacks."""
+        import re
+        if action not in ("install", "remove", "refresh", "reinstall"):
             raise SnapdError(f"unknown action {action!r}")
+        if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,39}", name or ""):
+            raise SnapdError(f"invalid snap name {name!r}")
+        if action == "reinstall":
+            # snapd has no reinstall action: remove, then install again.
+            # Each step authorises separately; polkit's auth_admin_keep
+            # normally covers the second prompt.
+            self.do_action(name, "remove", progress=progress)
+            return self.do_action(name, "install", progress=progress,
+                                  classic=classic)
         if self.client.available():
             try:
-                change_id = self.client.action(name, action)
+                change_id = self.client.action(name, action, classic=classic)
                 if change_id:
                     self.client.wait_change(
                         change_id,
@@ -289,33 +317,67 @@ class Backend:
                             _change_summary(ch)))
                 return f"{name}: {action} done"
             except SnapdError as exc:
-                if exc.status not in (401, 403) and exc.kind not in (
-                        "login-required", "auth-cancelled"):
+                if exc.kind == "auth-cancelled":
+                    # The user dismissed the prompt: respect that, do
+                    # not immediately throw a second pkexec prompt.
+                    raise SnapdError(
+                        f"{action} {name}: authorisation cancelled")
+                if exc.status not in (401, 403) and \
+                        exc.kind != "login-required":
                     raise
-                # fall through to pkexec: snapd wants root/polkit
-        return self._pkexec_action(name, action, progress)
+                # fall through to pkexec: snapd wants root/polkit and
+                # could not prompt itself (e.g. no polkit agent)
+            except OSError:
+                pass  # socket vanished/refused; pkexec route below
+        return self._pkexec_action(name, action, progress, classic=classic)
 
-    def _pkexec_action(self, name, action, progress=None):
-        verb = {"install": "install", "remove": "remove",
-                "refresh": "refresh"}[action]
-        if shutil.which("pkexec"):
-            cmd = ["pkexec", "snap", verb, name]
+    def _pkexec_action(self, name, action, progress=None, classic=False):
+        verb = action  # install/remove/refresh map 1:1 onto snap verbs
+        # Absolute paths: pkexec sanitises PATH, and `snap` may not be
+        # on the sanitised path even when the user's shell finds it.
+        snap = shutil.which("snap") or "/usr/bin/snap"
+        pkexec = shutil.which("pkexec") or "/usr/bin/pkexec"
+        if os.path.exists(pkexec) and os.geteuid() != 0:
+            cmd = [pkexec, snap, verb]
         elif os.geteuid() == 0:
-            cmd = ["snap", verb, name]
+            cmd = [snap, verb]
         else:
-            raise SnapdError("installing needs administrator rights and "
-                             "pkexec was not found; run: sudo snap "
-                             f"{verb} {name}")
+            raise SnapdError("this needs administrator rights and pkexec "
+                             "was not found (install polkit); or run: "
+                             f"sudo snap {verb} {name}")
+        if classic and verb == "install":
+            cmd.append("--classic")
+        cmd.append(name)
         if progress:
             progress(f"Waiting for administrator authorisation ({verb} {name})…")
         proc = subprocess.Popen(cmd, stdout=subprocess.PIPE,
-                                stderr=subprocess.STDOUT, text=True)
+                                stderr=subprocess.STDOUT)
         last = ""
-        for line in proc.stdout:
-            last = line.strip()
-            if progress and last:
-                progress(last)
+        buf = b""
+        while True:
+            chunk = os.read(proc.stdout.fileno(), 4096)
+            if not chunk:
+                break
+            buf += chunk
+            # snap progress updates end with \r, not \n, when piped
+            parts = buf.replace(b"\r", b"\n").split(b"\n")
+            buf = parts.pop()
+            for part in parts:
+                text = part.decode("utf-8", "replace").strip()
+                if text:
+                    last = text
+                    if progress:
+                        progress(text)
+        tail = buf.decode("utf-8", "replace").strip()
+        if tail:
+            last = tail
         proc.wait()
+        if proc.returncode == 126:
+            raise SnapdError(f"{verb} {name}: authorisation dismissed "
+                             "or not granted (pkexec)")
+        if proc.returncode == 127:
+            raise SnapdError(f"{verb} {name}: authentication failed or "
+                             f"{snap} not found (pkexec)")
         if proc.returncode != 0:
             raise SnapdError(last or f"snap {verb} {name} failed "
                                      f"(exit {proc.returncode})")
@@ -515,8 +577,9 @@ def run_gui():
     buttons.pack(fill="x", pady=8)
     btn_install = ttk.Button(buttons, text="Install")
     btn_remove = ttk.Button(buttons, text="Remove")
+    btn_reinstall = ttk.Button(buttons, text="Reinstall")
     btn_refresh = ttk.Button(buttons, text="Refresh")
-    for b in (btn_install, btn_remove, btn_refresh):
+    for b in (btn_install, btn_remove, btn_reinstall, btn_refresh):
         b.pack(side="left", padx=(0, 6))
     body.add(right, weight=2)
 
@@ -539,6 +602,7 @@ def run_gui():
         installed = bool(snap) and snap["name"] in state["installed"]
         btn_install.configure(state="disabled" if busy or installed else "normal")
         btn_remove.configure(state="disabled" if busy or not installed else "normal")
+        btn_reinstall.configure(state="disabled" if busy or not installed else "normal")
         btn_refresh.configure(state="disabled" if busy or not installed else "normal")
 
     def photo(data, target):
@@ -642,13 +706,17 @@ def run_gui():
             state["selected"] = None
             update_buttons()
 
-    def worker(fn, done):
+    def worker(fn, done, show_error=False):
         def run():
             try:
                 result = fn()
-            except Exception as exc:  # surfaced in the status bar, not hidden
-                root.after(0, lambda e=exc: (set_busy(False),
-                                             status.set(f"Error: {e}")))
+            except Exception as exc:  # surfaced, never hidden
+                def report(e=exc):
+                    set_busy(False)
+                    status.set(f"Error: {e}")
+                    if show_error:
+                        messagebox.showerror(APP_NAME, str(e))
+                root.after(0, report)
                 return
             root.after(0, lambda: done(result))
         threading.Thread(target=run, daemon=True).start()
@@ -721,13 +789,24 @@ def run_gui():
         if not snap or state["busy"]:
             return
         name = snap["name"]
+        classic = snap.get("confinement") == "classic"
         if action == "remove" and not messagebox.askyesno(
                 APP_NAME, f"Remove {name}?"):
+            return
+        if action == "reinstall" and not messagebox.askyesno(
+                APP_NAME, f"Reinstall {name}? It will be removed, then "
+                          "installed again."):
+            return
+        if classic and action in ("install", "reinstall") and \
+                not messagebox.askyesno(
+                    APP_NAME, f"{name} uses classic confinement: it runs "
+                              "with full system access, like a normal "
+                              "package. Install it anyway?"):
             return
         set_busy(True, f"{action.capitalize()}ing {name}…")
         def job():
             msg = backend.do_action(
-                name, action,
+                name, action, classic=classic,
                 progress=lambda t: root.after(0, status.set, t))
             state["installed"] = backend.installed_names()
             return msg
@@ -738,7 +817,7 @@ def run_gui():
             if tree.exists(name):
                 tree.selection_set(name)
                 on_select()
-        worker(job, done)
+        worker(job, done, show_error=True)
 
     ttk.Button(bar, text="Search", command=do_search).pack(side="left", padx=6)
     ttk.Button(bar, text="Installed", command=do_installed).pack(side="left")
@@ -747,6 +826,7 @@ def run_gui():
     tree.bind("<Double-1>", lambda e: do_action("install"))
     btn_install.configure(command=lambda: do_action("install"))
     btn_remove.configure(command=lambda: do_action("remove"))
+    btn_reinstall.configure(command=lambda: do_action("reinstall"))
     btn_refresh.configure(command=lambda: do_action("refresh"))
 
     featured = ttk.Frame(root, padding=(12, 0))
@@ -778,6 +858,10 @@ def main(argv=None):
               "present" if backend.client.available() else "MISSING")
         print("snap CLI:", shutil.which("snap") or "MISSING")
         print("pkexec:", shutil.which("pkexec") or "MISSING")
+        print("snapd polkit policy:",
+              "present" if os.path.exists(
+                  "/usr/share/polkit-1/actions/"
+                  "io.snapcraft.snapd.policy") else "MISSING")
         try:
             print("installed snaps:", len(backend.installed()))
         except SnapdError as exc:

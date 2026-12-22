@@ -1,6 +1,6 @@
 name: susnap
 base: core24
-version: '0.2.0'
+version: '0.2.1'
 summary: Snap Store GUI for openSUSE - search, install, remove snaps
 description: |
   Ubuntu ships a Snap Store GUI; openSUSE does not. SuSnap fills the gap:

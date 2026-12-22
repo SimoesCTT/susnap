@@ -41,7 +41,7 @@ class FakeSnapd(threading.Thread):
                 while len(body) < length:
                     body += conn.recv(65536)
                 self.requests.append((head.split(b"\r\n")[0].decode(),
-                                      body.decode()))
+                                      body.decode(), head.decode()))
                 payload = json.dumps(doc).encode()
                 conn.sendall(f"HTTP/1.1 {status} OK\r\nContent-Type: "
                              f"application/json\r\nContent-Length: "
@@ -126,7 +126,8 @@ class TestApi(unittest.TestCase):
         client, _ = self.client([(401, {"type": "error", "result": {
             "message": "login required", "kind": "login-required"}})])
         backend = Backend(client)
-        backend._pkexec_action = lambda n, a, progress=None: f"pkexec {a} {n}"
+        backend._pkexec_action = lambda n, a, progress=None, classic=False: \
+            f"pkexec {a} {n}"
         self.assertEqual(backend.do_action("ferrilint", "remove"),
                          "pkexec remove ferrilint")
 
@@ -139,6 +140,76 @@ class TestApi(unittest.TestCase):
     def test_bad_action_rejected(self):
         with self.assertRaises(SnapdError):
             Backend(SnapdClient("/nonexistent")).do_action("x", "explode")
+
+    def test_action_allows_polkit_interaction(self):
+        # Regression: without X-Allow-Interaction snapd cannot prompt
+        # and remove/install always refused with login-required.
+        client, fake = self.client([
+            (202, {"type": "async", "change": "7"}),
+            (200, {"type": "sync", "result": {
+                "ready": True, "status": "Done", "tasks": []}}),
+        ])
+        Backend(client).do_action("ferrilint", "remove")
+        self.assertIn("X-Allow-Interaction: true", fake.requests[0][2])
+        self.assertIn('"action": "remove"', fake.requests[0][1])
+
+    def test_auth_cancelled_not_retried_via_pkexec(self):
+        client, _ = self.client([(401, {"type": "error", "result": {
+            "message": "cancelled", "kind": "auth-cancelled"}})])
+        backend = Backend(client)
+        backend._pkexec_action = lambda *a, **k: self.fail(
+            "cancelled prompt must not be retried")
+        with self.assertRaises(SnapdError) as ctx:
+            backend.do_action("ferrilint", "remove")
+        self.assertIn("cancelled", str(ctx.exception))
+
+    def test_reinstall_removes_then_installs(self):
+        done = (200, {"type": "sync", "result": {
+            "ready": True, "status": "Done", "tasks": []}})
+        client, fake = self.client([
+            (202, {"type": "async", "change": "1"}), done,
+            (202, {"type": "async", "change": "2"}), done,
+        ])
+        msg = Backend(client).do_action("ferrilint", "reinstall")
+        self.assertIn("install done", msg)
+        self.assertIn('"action": "remove"', fake.requests[0][1])
+        self.assertIn('"action": "install"', fake.requests[2][1])
+
+    def test_classic_install_payload(self):
+        client, fake = self.client([
+            (202, {"type": "async", "change": "3"}),
+            (200, {"type": "sync", "result": {
+                "ready": True, "status": "Done", "tasks": []}}),
+        ])
+        Backend(client).do_action("code", "install", classic=True)
+        self.assertIn('"classic": true', fake.requests[0][1])
+
+    def test_invalid_name_rejected_before_pkexec(self):
+        backend = Backend(SnapdClient("/nonexistent"))
+        backend._pkexec_action = lambda *a, **k: self.fail("must not run")
+        with self.assertRaises(SnapdError):
+            backend.do_action("x; rm -rf /", "remove")
+
+    def test_pkexec_absolute_paths_and_dismissed(self):
+        import unittest.mock as mock
+        backend = Backend(SnapdClient("/nonexistent"))
+        proc = mock.Mock()
+        proc.stdout.fileno.return_value = 0
+        proc.returncode = 126
+        proc.wait.return_value = 126
+        with mock.patch.object(susnap.shutil, "which",
+                               side_effect=lambda n: f"/usr/bin/{n}"), \
+             mock.patch.object(susnap.os.path, "exists", return_value=True), \
+             mock.patch.object(susnap.os, "geteuid", return_value=1000), \
+             mock.patch.object(susnap.os, "read", return_value=b""), \
+             mock.patch.object(susnap.subprocess, "Popen",
+                               return_value=proc) as popen:
+            with self.assertRaises(SnapdError) as ctx:
+                backend._pkexec_action("ferrilint", "remove")
+        self.assertEqual(popen.call_args[0][0],
+                         ["/usr/bin/pkexec", "/usr/bin/snap",
+                          "remove", "ferrilint"])
+        self.assertIn("dismissed", str(ctx.exception))
 
 
 PNG_1PX = base64.b64decode(
