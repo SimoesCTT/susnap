@@ -1,10 +1,10 @@
 [Desktop Entry]
 Type=Application
-Name=FerriSnap
+Name=SuSnap
 GenericName=Snap Store
 Comment=Search, install and remove snaps on openSUSE
-Exec=ferrisnap
-Icon=ferrisnap
+Exec=susnap
+Icon=susnap
 Terminal=false
 Categories=System;PackageManager;
 Keywords=snap;snapd;store;install;package;

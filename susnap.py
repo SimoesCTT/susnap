@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
-"""FerriSnap - a Snap Store GUI for openSUSE (and any distro with snapd).
+"""SuSnap - a Snap Store GUI for openSUSE (and any distro with snapd).
 
-Ubuntu ships a Snap Store GUI; openSUSE does not. FerriSnap fills that gap:
+Ubuntu ships a Snap Store GUI; openSUSE does not. SuSnap fills that gap:
 search the Snap Store, see what is installed, and install / remove / refresh
 snaps, talking to snapd's REST API over its Unix socket
 (/run/snapd.socket) with a `snap` CLI fallback.
 
 Privileged actions: snapd only lets root (or a polkit-authorised user)
-install/remove. FerriSnap first tries the API; if snapd refuses for lack of
+install/remove. SuSnap first tries the API; if snapd refuses for lack of
 authorisation it retries through `pkexec snap ...`, which raises the normal
-desktop password prompt. No password is ever handled by FerriSnap itself.
+desktop password prompt. No password is ever handled by SuSnap itself.
 
 Standard library only (tkinter for the GUI). Python 3.9+.
 Copyright (c) 2026 A. Simoes (SimoesCTT). Source-Available Licence 1.0.
@@ -23,8 +23,8 @@ import sys
 import threading
 
 __version__ = "0.1.0"
-APP_NAME = "FerriSnap"
-SNAPD_SOCKET = os.environ.get("FERRISNAP_SNAPD_SOCKET", "/run/snapd.socket")
+APP_NAME = "SuSnap"
+SNAPD_SOCKET = os.environ.get("SUSNAP_SNAPD_SOCKET", "/run/snapd.socket")
 FEATURED = ["ferrilint", "unic", "tesseract-ctt", "vega-calc"]
 
 
@@ -326,7 +326,7 @@ def run_gui():
 
     header = ttk.Frame(root, padding=(12, 10, 12, 4))
     header.pack(fill="x")
-    ttk.Label(header, text="🦁 FerriSnap",
+    ttk.Label(header, text="🦁 SuSnap",
               font=("Sans", 18, "bold")).pack(side="left")
     ttk.Label(header, text="  Snap Store for openSUSE",
               font=("Sans", 11)).pack(side="left", pady=(6, 0))
@@ -558,7 +558,7 @@ def main(argv=None):
     try:
         import tkinter  # noqa: F401
     except ImportError:
-        print("FerriSnap needs Tkinter: sudo zypper install python3-tk",
+        print("SuSnap needs Tkinter: sudo zypper install python3-tk",
               file=sys.stderr)
         return 1
     return run_gui()

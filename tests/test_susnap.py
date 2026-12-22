@@ -7,8 +7,8 @@ import threading
 import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
-import ferrisnap
-from ferrisnap import Backend, SnapdClient, SnapdError
+import susnap
+from susnap import Backend, SnapdClient, SnapdError
 
 
 class FakeSnapd(threading.Thread):
@@ -65,22 +65,22 @@ def snap_doc(**kw):
 
 class TestParsers(unittest.TestCase):
     def test_parse_find(self):
-        rows = ferrisnap.parse_snap_find(
+        rows = susnap.parse_snap_find(
             "Name       Version  Publisher  Notes  Summary\n"
             "ferrilint  1.0      simoes-ctt -      RPM and ELF auditor\n")
         self.assertEqual(rows[0]["name"], "ferrilint")
         self.assertEqual(rows[0]["summary"], "RPM and ELF auditor")
 
     def test_parse_list(self):
-        rows = ferrisnap.parse_snap_list(
+        rows = susnap.parse_snap_list(
             "Name  Version  Rev  Tracking       Publisher  Notes\n"
             "core  16-2     123  latest/stable  canonical  core\n")
         self.assertTrue(rows[0]["installed"])
         self.assertEqual(rows[0]["revision"], "123")
 
     def test_human_size(self):
-        self.assertEqual(ferrisnap.human_size(2048), "2.0 KiB")
-        self.assertEqual(ferrisnap.human_size(None), "")
+        self.assertEqual(susnap.human_size(2048), "2.0 KiB")
+        self.assertEqual(susnap.human_size(None), "")
 
 
 class TestApi(unittest.TestCase):

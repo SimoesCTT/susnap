@@ -1,9 +1,9 @@
-name: ferrisnap
+name: susnap
 base: core24
 version: '0.1.0'
 summary: Snap Store GUI for openSUSE - search, install, remove snaps
 description: |
-  Ubuntu ships a Snap Store GUI; openSUSE does not. FerriSnap fills the gap:
+  Ubuntu ships a Snap Store GUI; openSUSE does not. SuSnap fills the gap:
   search the Snap Store, list installed snaps, and install, remove or refresh
   them through snapd's REST API.
 
@@ -14,26 +14,26 @@ description: |
   route until that grant exists is the RPM / tarball from GitHub.
 grade: stable
 confinement: strict
-title: FerriSnap
+title: SuSnap
 contact: amexsimoes@gmail.com
-website: https://github.com/SimoesCTT/ferrisnap
-source-code: https://github.com/SimoesCTT/ferrisnap
-issues: https://github.com/SimoesCTT/ferrisnap/issues
-icon: packaging/ferrisnap.png
+website: https://github.com/SimoesCTT/susnap
+source-code: https://github.com/SimoesCTT/susnap
+issues: https://github.com/SimoesCTT/susnap/issues
+icon: packaging/susnap.png
 
 apps:
-  ferrisnap:
-    command: bin/ferrisnap
+  susnap:
+    command: bin/susnap
     plugs: [snapd-control, desktop, x11, wayland, home]
-    desktop: packaging/ferrisnap.desktop
+    desktop: packaging/susnap.desktop
 
 parts:
-  ferrisnap:
+  susnap:
     plugin: dump
     source: .
     stage-packages: [python3-tk]
     override-build: |
       craftctl default
       mkdir -p "$CRAFT_PART_INSTALL/bin"
-      cp ferrisnap.py "$CRAFT_PART_INSTALL/bin/ferrisnap"
-      chmod +x "$CRAFT_PART_INSTALL/bin/ferrisnap"
+      cp susnap.py "$CRAFT_PART_INSTALL/bin/susnap"
+      chmod +x "$CRAFT_PART_INSTALL/bin/susnap"

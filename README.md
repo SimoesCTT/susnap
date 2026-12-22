@@ -1,11 +1,11 @@
-# FerriSnap — Snap Store GUI for openSUSE
+# SuSnap — Snap Store GUI for openSUSE
 
 Ubuntu has a Snap Store app. openSUSE doesn't. So we made one.
 
-FerriSnap searches the Snap Store, lists your installed snaps, and installs,
+SuSnap searches the Snap Store, lists your installed snaps, and installs,
 removes and refreshes snaps — talking to snapd's REST API over
 `/run/snapd.socket`, with a `snap` CLI fallback. Install/remove raises the
-normal desktop administrator password prompt (`pkexec`); FerriSnap never sees
+normal desktop administrator password prompt (`pkexec`); SuSnap never sees
 your password. Pure Python 3 standard library + Tkinter, no other
 dependencies.
 
@@ -25,18 +25,18 @@ sudo zypper install snapd python3-tk
 sudo systemctl enable --now snapd snapd.apparmor
 ```
 
-Then install FerriSnap (per-user, no root):
+Then install SuSnap (per-user, no root):
 
 ```sh
-tar xzf ferrisnap-0.1.0.tar.gz
-cd ferrisnap-0.1.0
+tar xzf susnap-0.1.0.tar.gz
+cd susnap-0.1.0
 ./install.sh
-ferrisnap
+susnap
 ```
 
-FerriSnap then appears in your application menu as **FerriSnap**.
+SuSnap then appears in your application menu as **SuSnap**.
 System-wide: `sudo make install` (or build the RPM from
-`packaging/ferrisnap.spec`).
+`packaging/susnap.spec`).
 
 ## Use
 
@@ -44,17 +44,17 @@ System-wide: `sudo make install` (or build the RPM from
 - **Installed** lists what is on the machine.
 - Select a snap for details; **Install / Remove / Refresh** act on it,
   with live progress from snapd.
-- `ferrisnap --check` diagnoses snapd/socket/CLI availability;
-  `ferrisnap search <term>` works headless.
+- `susnap --check` diagnoses snapd/socket/CLI availability;
+  `susnap search <term>` works headless.
 
 ## Honest limits
 
-- A snap-packaged FerriSnap cannot manage other snaps without Canonical
+- A snap-packaged SuSnap cannot manage other snaps without Canonical
   granting the super-privileged `snapd-control` interface, so the supported
-  route is the tarball/RPM above, not `snap install ferrisnap` (the
+  route is the tarball/RPM above, not `snap install susnap` (the
   `snap/snapcraft.yaml` is ready if that grant is ever given).
 - First snap install on a fresh system also pulls the `core24`/`snapd`
-  base snaps; that is snapd, not FerriSnap, being slow.
+  base snaps; that is snapd, not SuSnap, being slow.
 
 ## Tests
 
