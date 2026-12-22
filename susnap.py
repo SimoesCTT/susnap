@@ -14,6 +14,7 @@ desktop password prompt. No password is ever handled by SuSnap itself.
 Standard library only (tkinter for the GUI). Python 3.9+.
 Copyright (c) 2026 A. Simoes (SimoesCTT). Source-Available Licence 1.0.
 """
+import hashlib
 import json
 import os
 import shutil
@@ -21,8 +22,10 @@ import socket
 import subprocess
 import sys
 import threading
+import urllib.request
+from urllib.parse import urlparse
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 APP_NAME = "SuSnap"
 SNAPD_SOCKET = os.environ.get("SUSNAP_SNAPD_SOCKET", "/run/snapd.socket")
 FEATURED = ["ferrilint", "unic", "tesseract-ctt", "vega-calc"]
@@ -141,9 +144,35 @@ def _dechunk(data):
     return out
 
 
+def _snap_media(s):
+    """(icon_url, [screenshot_url, ...]) from a snapd/store snap document.
+
+    snapd's find/info results carry a ``media`` list
+    ([{"type": "icon"|"screenshot", "url": ..., "width":, "height":}])
+    and sometimes a bare ``icon`` URL. Only https URLs are kept: icons are
+    fetched over the network and handed to Tk, so no other scheme.
+    """
+    icon, screenshots = "", []
+    for item in s.get("media") or []:
+        if not isinstance(item, dict):
+            continue
+        url = item.get("url") or ""
+        if not url.startswith("https://"):
+            continue
+        if item.get("type") == "icon" and not icon:
+            icon = url
+        elif item.get("type") == "screenshot":
+            screenshots.append(url)
+    raw = s.get("icon") or ""
+    if not icon and raw.startswith("https://"):
+        icon = raw
+    return icon, screenshots
+
+
 def normalise_snap(s, installed=False):
     channels = s.get("channels") or {}
     stable = (channels.get("latest/stable") or {})
+    icon_url, screenshots = _snap_media(s)
     return {
         "name": s.get("name", ""),
         "title": s.get("title") or s.get("name", ""),
@@ -157,7 +186,9 @@ def normalise_snap(s, installed=False):
         "channel": s.get("channel") or s.get("tracking-channel", ""),
         "revision": str(s.get("revision", "")),
         "installed": installed or bool(s.get("install-date")),
-        "icon": s.get("icon", ""),
+        "icon": icon_url,
+        "icon_url": icon_url,
+        "screenshots": screenshots,
         "website": s.get("website", ""),
         "store_url": s.get("store-url", ""),
         "download_size": s.get("download-size") or stable.get("download-size"),
@@ -177,7 +208,8 @@ def parse_snap_find(text):
                      "publisher": parts[2], "summary": parts[4] if len(parts) > 4 else "",
                      "title": parts[0], "description": "", "installed": False,
                      "license": "", "confinement": "", "channel": "",
-                     "revision": "", "icon": "", "website": "",
+                     "revision": "", "icon": "", "icon_url": "", "screenshots": [],
+                     "website": "",
                      "store_url": "", "download_size": None,
                      "installed_size": None})
     return rows
@@ -194,6 +226,7 @@ def parse_snap_list(text):
                      "publisher": parts[4], "title": parts[0],
                      "summary": "", "description": "", "installed": True,
                      "license": "", "confinement": "", "icon": "",
+                     "icon_url": "", "screenshots": [],
                      "website": "", "store_url": "", "download_size": None,
                      "installed_size": None})
     return rows
@@ -306,6 +339,106 @@ def human_size(n):
         n /= 1024.0
 
 
+# ------------------------------------------------------------------ thumbnails
+def is_supported_image(data):
+    """Tk's PhotoImage decodes PNG and GIF with no extra dependencies."""
+    return bool(data) and (data.startswith(b"\x89PNG\r\n\x1a\n")
+                           or data.startswith((b"GIF87a", b"GIF89a")))
+
+
+def subsample_factor(width, height, target):
+    """Integer Tk subsample factor bringing the larger side near target px."""
+    biggest = max(width or 0, height or 0)
+    if biggest <= target:
+        return 1
+    return max(1, -(-biggest // target))  # ceil
+
+
+class IconCache:
+    """Fetch and disk-cache snap icons/screenshots (https, PNG/GIF only).
+
+    Icons come from URLs snapd returns for the store listing. They are
+    cached under ~/.cache/susnap/icons keyed by URL hash so repeat
+    searches are instant and offline-friendly. Anything that is not a
+    small https PNG/GIF is refused, never handed to Tk.
+    """
+
+    def __init__(self, cache_dir=None, opener=None, max_bytes=2_000_000,
+                 timeout=10):
+        self.cache_dir = cache_dir or os.environ.get(
+            "SUSNAP_CACHE_DIR",
+            os.path.join(os.path.expanduser("~/.cache"), "susnap", "icons"))
+        self.opener = opener or urllib.request.urlopen
+        self.max_bytes = max_bytes
+        self.timeout = timeout
+
+    def path_for(self, url):
+        digest = hashlib.sha256(url.encode()).hexdigest()
+        return os.path.join(self.cache_dir, digest)
+
+    def cached(self, url):
+        if not url:
+            return None
+        try:
+            with open(self.path_for(url), "rb") as fh:
+                data = fh.read(self.max_bytes + 1)
+        except OSError:
+            return None
+        return data if is_supported_image(data) else None
+
+    def fetch(self, url):
+        """Image bytes for url, or None. Never raises for a bad icon."""
+        if not url or urlparse(url).scheme != "https":
+            return None
+        data = self.cached(url)
+        if data:
+            return data
+        try:
+            request = urllib.request.Request(
+                url, headers={"User-Agent": f"SuSnap/{__version__}"})
+            with self.opener(request, timeout=self.timeout) as resp:
+                data = resp.read(self.max_bytes + 1)
+        except Exception:
+            return None
+        if len(data) > self.max_bytes or not is_supported_image(data):
+            return None
+        try:
+            os.makedirs(self.cache_dir, exist_ok=True)
+            tmp = self.path_for(url) + f".tmp{os.getpid()}"
+            with open(tmp, "wb") as fh:
+                fh.write(data)
+            os.replace(tmp, self.path_for(url))
+        except OSError:
+            pass  # cache is an optimisation; the icon still shows
+        return data
+
+
+STORE_API = "https://api.snapcraft.io/v2/snaps/info/"
+
+
+def fetch_store_media(name, opener=None, timeout=10):
+    """(icon_url, screenshots) straight from the Snap Store API.
+
+    snapd's find results do not always carry media, so SuSnap asks the
+    store directly (the same public API snapcraft.io uses). Returns
+    ("", []) on any failure: thumbnails must never break search.
+    """
+    import re
+    if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,39}", name or ""):
+        return "", []
+    opener = opener or urllib.request.urlopen
+    request = urllib.request.Request(
+        STORE_API + name + "?fields=media",
+        headers={"Snap-Device-Series": "16",
+                 "User-Agent": f"SuSnap/{__version__}"})
+    try:
+        with opener(request, timeout=timeout) as resp:
+            doc = json.loads(resp.read(1_000_000).decode("utf-8", "replace"))
+    except Exception:
+        return "", []
+    return _snap_media(doc.get("snap") or {})
+
+
 # ----------------------------------------------------------------------- GUI
 def run_gui():
     import tkinter as tk
@@ -322,7 +455,9 @@ def run_gui():
         style.theme_use("clam")
 
     state = {"results": [], "selected": None, "installed": set(),
-             "busy": False}
+             "busy": False, "images": {}, "icon_data": {},
+             "detail_image": None, "shot_images": [], "icon_gen": 0}
+    icons = IconCache()
 
     header = ttk.Frame(root, padding=(12, 10, 12, 4))
     header.pack(fill="x")
@@ -343,8 +478,11 @@ def run_gui():
     body.pack(fill="both", expand=True, padx=12, pady=6)
 
     left = ttk.Frame(body)
+    style.configure("Treeview", rowheight=38)
     cols = ("name", "version", "publisher", "state")
-    tree = ttk.Treeview(left, columns=cols, show="headings", height=18)
+    tree = ttk.Treeview(left, columns=cols, show="tree headings", height=18)
+    tree.heading("#0", text="")
+    tree.column("#0", width=44, minwidth=44, stretch=False, anchor="center")
     for col, text, width in (("name", "Snap", 170), ("version", "Version", 110),
                              ("publisher", "Publisher", 130),
                              ("state", "", 90)):
@@ -357,15 +495,21 @@ def run_gui():
     body.add(left, weight=3)
 
     right = ttk.Frame(body, padding=(10, 0, 0, 0))
-    title = ttk.Label(right, text="Select a snap", font=("Sans", 15, "bold"),
-                      wraplength=360)
-    title.pack(anchor="w")
+    head = ttk.Frame(right)
+    head.pack(fill="x", anchor="w")
+    icon_label = ttk.Label(head, text="")
+    icon_label.pack(side="left", padx=(0, 10))
+    title = ttk.Label(head, text="Select a snap", font=("Sans", 15, "bold"),
+                      wraplength=300)
+    title.pack(side="left", anchor="w")
     meta = ttk.Label(right, text="", wraplength=360, justify="left")
     meta.pack(anchor="w", pady=(4, 6))
     desc = tk.Text(right, height=12, width=46, wrap="word",
                    font=("Sans", 10), relief="flat")
     desc.pack(fill="both", expand=True)
     desc.configure(state="disabled")
+    shots = ttk.Frame(right)
+    shots.pack(fill="x", pady=(4, 0))
 
     buttons = ttk.Frame(right)
     buttons.pack(fill="x", pady=8)
@@ -397,6 +541,91 @@ def run_gui():
         btn_remove.configure(state="disabled" if busy or not installed else "normal")
         btn_refresh.configure(state="disabled" if busy or not installed else "normal")
 
+    def photo(data, target):
+        """Tk PhotoImage from PNG/GIF bytes, shrunk to ~target px, or None."""
+        try:
+            img = tk.PhotoImage(data=data)
+        except tk.TclError:
+            return None
+        factor = subsample_factor(img.width(), img.height(), target)
+        return img.subsample(factor, factor) if factor > 1 else img
+
+    def apply_icon(name, data, gen):
+        if gen != state["icon_gen"] or not data:
+            return
+        state["icon_data"][name] = data
+        img = photo(data, 32)
+        if img is not None:
+            state["images"][name] = img  # keep a ref or Tk drops it
+            if tree.exists(name):
+                tree.item(name, image=img)
+        if state["selected"] and state["selected"]["name"] == name:
+            show_detail_icon(data)
+
+    def show_detail_icon(data):
+        img = photo(data, 64) if data else None
+        state["detail_image"] = img
+        icon_label.configure(image=img or "", text="" if img else "")
+
+    def load_icons(snaps):
+        """Fetch list icons off-thread; rows fill in as icons arrive."""
+        state["icon_gen"] += 1
+        gen = state["icon_gen"]
+        state["images"] = {}
+        for snap in snaps:
+            url = snap.get("icon_url") or ""
+            cached = icons.cached(url) if url else None
+            if cached:
+                apply_icon(snap["name"], cached, gen)
+                continue
+            def job(snap=snap):
+                url = snap.get("icon_url") or ""
+                if not url:
+                    # snapd find does not always carry media; ask the store
+                    url, shots = fetch_store_media(snap["name"])
+                    snap["icon_url"] = snap["icon"] = url
+                    if shots and not snap.get("screenshots"):
+                        snap["screenshots"] = shots
+                        root.after(0, lambda: state["selected"] is snap
+                                   and load_screenshots(snap))
+                data = icons.fetch(url) if url else None
+                if data:
+                    root.after(0, apply_icon, snap["name"], data, gen)
+            threading.Thread(target=job, daemon=True).start()
+
+    def load_screenshots(snap):
+        for child in shots.winfo_children():
+            child.destroy()
+        state["shot_images"] = []
+        urls = (snap.get("screenshots") or [])[:3]
+        if not urls:
+            return
+        ttk.Label(shots, text="Screenshots:").pack(anchor="w")
+        row = ttk.Frame(shots)
+        row.pack(anchor="w")
+        name = snap["name"]
+        for url in urls:
+            label = ttk.Label(row, text="")
+            label.pack(side="left", padx=(0, 6))
+            def job(url=url, label=label):
+                data = icons.fetch(url)
+                if data:
+                    root.after(0, apply_screenshot, name, label, data)
+            threading.Thread(target=job, daemon=True).start()
+
+    def apply_screenshot(name, label, data):
+        if not label.winfo_exists():
+            return  # selection changed while the screenshot was loading
+        if not state["selected"] or state["selected"]["name"] != name:
+            return
+        img = photo(data, 120)
+        if img is None:  # e.g. a JPEG screenshot: Tk cannot decode it
+            label.destroy()
+            return
+        state["shot_images"].append(img)
+        label.configure(image=img)
+
+
     def show_results(snaps, label):
         state["results"] = snaps
         tree.delete(*tree.get_children())
@@ -405,6 +634,7 @@ def run_gui():
             tree.insert("", "end", iid=s["name"],
                         values=(s["name"], s["version"], s["publisher"], mark))
         status.set(f"{label}: {len(snaps)} snap(s).")
+        load_icons(snaps)
         if snaps:
             tree.selection_set(snaps[0]["name"])
             on_select()
@@ -462,6 +692,8 @@ def run_gui():
             return
         state["selected"] = snap
         title.configure(text=snap["title"] or snap["name"])
+        show_detail_icon(state["icon_data"].get(snap["name"]))
+        load_screenshots(snap)
         bits = [snap["summary"]]
         if snap["publisher"]:
             bits.append(f"Publisher: {snap['publisher']}")

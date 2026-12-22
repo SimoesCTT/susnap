@@ -1,3 +1,4 @@
+import base64
 import json
 import os
 import socket
@@ -138,6 +139,82 @@ class TestApi(unittest.TestCase):
     def test_bad_action_rejected(self):
         with self.assertRaises(SnapdError):
             Backend(SnapdClient("/nonexistent")).do_action("x", "explode")
+
+
+PNG_1PX = base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8Xw8AAwMCAO+ip1sAAAAASUVORK5CYII=")
+
+
+class TestThumbnails(unittest.TestCase):
+    def test_media_icon_and_screenshots(self):
+        rows = susnap.normalise_snap(snap_doc(media=[
+            {"type": "icon", "url": "https://example.com/icon.png"},
+            {"type": "screenshot", "url": "https://example.com/shot.png"},
+            {"type": "screenshot", "url": "http://insecure.example/shot.png"},
+        ]))
+        self.assertEqual(rows["icon_url"], "https://example.com/icon.png")
+        self.assertEqual(rows["screenshots"], ["https://example.com/shot.png"])
+
+    def test_bare_icon_field_and_non_https_refused(self):
+        self.assertEqual(
+            susnap.normalise_snap(snap_doc(icon="https://e.com/i.png"))["icon_url"],
+            "https://e.com/i.png")
+        self.assertEqual(
+            susnap.normalise_snap(snap_doc(icon="file:///etc/passwd"))["icon_url"], "")
+
+    def test_icon_cache_fetch_then_cached(self):
+        calls = []
+        class Resp:
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+            def read(self, n=-1): return PNG_1PX
+        def opener(req, timeout=None):
+            calls.append(req.full_url)
+            return Resp()
+        with tempfile.TemporaryDirectory() as tmp:
+            cache = susnap.IconCache(cache_dir=tmp, opener=opener)
+            self.assertEqual(cache.fetch("https://e.com/i.png"), PNG_1PX)
+            self.assertEqual(cache.fetch("https://e.com/i.png"), PNG_1PX)
+            self.assertEqual(len(calls), 1)  # second hit served from disk
+
+    def test_icon_cache_refuses_non_image_and_http(self):
+        class Resp:
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+            def read(self, n=-1): return b"<html>not an image</html>"
+        cache = susnap.IconCache(cache_dir=tempfile.mkdtemp(),
+                                 opener=lambda req, timeout=None: Resp())
+        self.assertIsNone(cache.fetch("https://e.com/i.png"))
+        self.assertIsNone(cache.fetch("http://e.com/i.png"))
+
+    def test_subsample_factor(self):
+        self.assertEqual(susnap.subsample_factor(256, 256, 32), 8)
+        self.assertEqual(susnap.subsample_factor(100, 50, 32), 4)
+        self.assertEqual(susnap.subsample_factor(16, 16, 32), 1)
+
+
+    def test_fetch_store_media(self):
+        class Resp:
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+            def read(self, n=-1):
+                return json.dumps({"snap": {"media": [
+                    {"type": "icon", "url": "https://e.com/i.png"},
+                    {"type": "screenshot", "url": "https://e.com/s.png"},
+                ]}}).encode()
+        seen = {}
+        def opener(req, timeout=None):
+            seen["url"] = req.full_url
+            seen["series"] = req.headers.get("Snap-device-series")
+            return Resp()
+        icon, shots = susnap.fetch_store_media("ferrilint", opener=opener)
+        self.assertEqual(icon, "https://e.com/i.png")
+        self.assertEqual(shots, ["https://e.com/s.png"])
+        self.assertIn("api.snapcraft.io/v2/snaps/info/ferrilint", seen["url"])
+        self.assertEqual(susnap.fetch_store_media("../etc", opener=opener), ("", []))
+        self.assertEqual(
+            susnap.fetch_store_media("x", opener=lambda r, timeout=None: 1/0),
+            ("", []))
 
 
 if __name__ == "__main__":

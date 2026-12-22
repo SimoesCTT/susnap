@@ -29,4 +29,4 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          files=$(ls *.snap snapcraft.log 2>/dev/null || true); echo "assets: $files"; gh release view v0.1.0-snap >/dev/null 2>&1 || gh release create v0.1.0-snap --title "SuSnap 0.1.0 snap" --notes "susnap snap built by GitHub Actions for Snap Store upload."; gh release upload v0.1.0-snap $files --clobber
+          files=$(ls *.snap snapcraft.log 2>/dev/null || true); echo "assets: $files"; gh release view v0.2.0-snap >/dev/null 2>&1 || gh release create v0.2.0-snap --title "SuSnap 0.2.0 snap" --notes "susnap snap built by GitHub Actions for Snap Store upload."; gh release upload v0.2.0-snap $files --clobber
