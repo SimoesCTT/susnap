@@ -25,8 +25,8 @@ jobs:
             *.snap
             snapcraft.log
       - name: Publish .snap as release asset
-        if: success()
+        if: always()
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create v0.1.0-snap *.snap --title "FerriSnap 0.1.0 snap" --notes "ferrisnap_0.1.0_amd64.snap built by GitHub Actions for Snap Store upload." || gh release upload v0.1.0-snap *.snap --clobber
+          ls *.snap snapcraft.log 2>/dev/null; gh release create v0.1.0-snap *.snap snapcraft.log --title "FerriSnap 0.1.0 snap" --notes "ferrisnap_0.1.0_amd64.snap built by GitHub Actions for Snap Store upload." || gh release upload v0.1.0-snap *.snap snapcraft.log --clobber || gh release upload v0.1.0-snap snapcraft.log --clobber
